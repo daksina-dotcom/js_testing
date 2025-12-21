@@ -1,269 +1,188 @@
-#!/usr/bin/env node
-import inquirer from 'inquirer';
-import chalk from 'chalk';
-import Table from 'cli-table3';
-import { v4 as uuidv4 } from 'uuid';
+import readline from 'node:readline';
 import { getExcelData, saveToExcel } from './db.js';
 
-let currentUser = null;
-
-// --- REUSABLE HEADER WITH EXPLICIT CHOICES ---
-function showHeader(menuType = 'main') {
-    console.clear(); 
-    console.log(chalk.bold.bgMagenta.white('                                             '));
-    console.log(chalk.bold.bgMagenta.white(`    ${currentUser.toUpperCase()}'S EXPENSE TRACKER    `));
-    console.log(chalk.bold.bgMagenta.white('                                             '));
-    console.log(chalk.dim(' Categories: Food, Transport, Rent, Work, Personal\n'));
-
-    if (menuType === 'main') {
-        console.log(chalk.bold.cyan(' AVAILABLE COMMANDS:'));
-        console.log(chalk.white('  [1] Manage Expenses  [2] View Reports  [3] Instructions'));
-        console.log(chalk.white('  [4] Logout           [0] Exit\n'));
-    } else if (menuType === 'expense') {
-        console.log(chalk.bold.cyan(' MANAGEMENT COMMANDS:'));
-        console.log(chalk.white('  [1] Add New    [2] Modify    [3] Remove    [0] Back\n'));
-    } else if (menuType === 'report') {
-        console.log(chalk.bold.cyan(' REPORT COMMANDS:'));
-        console.log(chalk.white('  [1] Show All   [2] Filter Category    [0] Back\n'));
-    }
-}
-
-// --- AUTHENTICATION ---
-async function login() {
-    console.clear();
-    console.log(chalk.bold.blue('\n--- USER ACCESS ---'));
-    const { name } = await inquirer.prompt([
-        { 
-            name: 'name', 
-            message: 'Enter your name to login (or create new):', 
-            validate: (val) => val.length > 0 ? true : 'Name is required' 
-        }
-    ]);
-    currentUser = name.toLowerCase();
-    await mainMenu();
-}
-
-// --- MAIN MENU ---
-async function mainMenu() {
-    showHeader('main'); // Pass 'main' to show main choices
-
-    const { choice } = await inquirer.prompt([{
-        type: 'list',
-        name: 'choice',
-        message: 'SELECT OPTION:',
-        choices: [
-            '1. Manage Expenses (Add/Modify/Delete)',
-            '2. View Reports & Summary',
-            '3. How to Use (Instructions)',
-            '4. Logout User',
-            '0. Exit Application'
-        ]
-    }]);
-
-    if (choice.startsWith('1')) {
-        await expenseMenu();
-    } 
-    else if (choice.startsWith('2')) {
-        await showSummary(currentUser);
-        await pause();
-        await mainMenu();
-    } 
-    else if (choice.startsWith('3')) {
-        displayInstructions();
-        await pause();
-        await mainMenu();
-    }
-    else if (choice.startsWith('4')) {
-        currentUser = null;
-        await login();
-    } else {
-        console.log(chalk.yellow('\nExiting... Goodbye!'));
-        process.exit();
-    }
-}
-
-// --- SUB-MENU ---
-async function expenseMenu() {
-    showHeader('expense'); // Pass 'expense' to show sub-menu choices
-    
-    const { action } = await inquirer.prompt([{
-        type: 'list',
-        name: 'action',
-        message: 'CHOOSE ACTION:',
-        choices: [
-            '1. Add New Expense',
-            '2. Modify Existing (Update)',
-            '3. Remove Expense (Delete)',
-            '0. Back to Main Menu'
-        ]
-    }]);
-
-    if (action.startsWith('1')) await addExpense();
-    if (action.startsWith('2')) await modifyExpense();
-    if (action.startsWith('3')) await deleteExpense();
-    
-    if (action.startsWith('0')) {
-        await mainMenu();
-    } else {
-        await pause();
-        await expenseMenu(); 
-    }
-}
-
-// --- HELPER: PAUSE ---
-async function pause() {
-    await inquirer.prompt([{ type: 'input', name: 'continue', message: '\nPress ENTER to continue...' }]);
-}
-
-// --- INSTRUCTIONS ---
-function displayInstructions() {
-    console.log(chalk.bold.blue('\n--- OPERATION GUIDE ---'));
-    console.log(`- Press the ${chalk.bold('number key')} to jump to any option.`);
-    console.log(`- View Reports (${chalk.bold('2')}) to see your unique ID codes.`);
-    console.log(`- Use those codes in ${chalk.bold('Modify')} or ${chalk.bold('Remove')} tasks.`);
-}
-
-// --- CRUD FUNCTIONS ---
-
-async function addExpense() {
-    showHeader('expense'); // Keeps the command guide visible
-    console.log(chalk.bold.cyan('---  RECORDING NEW ENTRY ---'));
-
-    const answers = await inquirer.prompt([
-        { 
-            type: 'list',
-            name: 'category', 
-            message: 'What did you spend on? (Select Category):', 
-            choices: ['Food', 'Transport', 'Rent', 'Work', 'Personal'] 
-        },
-        { 
-            type: 'input',
-            name: 'item', 
-            message: 'Enter a description (What was this for?):',
-            validate: (val) => val.length > 0 ? true : 'Please provide a description to help you remember.'
-        },
-        { 
-            type: 'input',
-            name: 'place', 
-            message: 'Where did this take place? (Store/Location):', 
-            default: 'N/A' 
-        },
-        { 
-            type: 'number',
-            name: 'amount', 
-            message: 'How much did you spend?:',
-            validate: (val) => !isNaN(val) && val > 0 ? true : 'Please enter a valid amount.'
-        },
-        { 
-            type: 'input',
-            name: 'note', 
-            message: 'Any extra notes for your future self?:', 
-            default: 'None' 
-        }
-    ]);
-
-    const data = getExcelData(currentUser);
-    data.push({
-        id: uuidv4().slice(0, 5),
-        date: new Date().toLocaleDateString(),
-        ...answers
-    });
-
-    saveToExcel(currentUser, data);
-    console.log(chalk.green('\n✔ Expense saved successfully!'));
-}
-
-async function modifyExpense() {
-    const data = getExcelData(currentUser);
-    if (data.length === 0) return console.log(chalk.red('No expenses found.'));
-
-    const { idToEdit } = await inquirer.prompt([{ name: 'idToEdit', message: 'Enter Expense ID:' }]);
-    const index = data.findIndex(ex => ex.id === idToEdit);
-
-    if (index === -1) return console.log(chalk.red('ID not found.'));
-
-    const updates = await inquirer.prompt([
-        { name: 'item', message: 'New Item Name:', default: data[index].item },
-        { name: 'amount', message: 'New Amount:', type: 'number', default: data[index].amount }
-    ]);
-
-    data[index] = { ...data[index], ...updates };
-    saveToExcel(currentUser, data);
-    console.log(chalk.blue('\n✔ Updated!'));
-}
-
-async function deleteExpense() {
-    const data = getExcelData(currentUser);
-    const { idToDelete } = await inquirer.prompt([{ name: 'idToDelete', message: 'Enter ID to remove:' }]);
-    
-    const filtered = data.filter(ex => ex.id !== idToDelete);
-    if (data.length === filtered.length) return console.log(chalk.red('ID not found.'));
-
-    const { confirm } = await inquirer.prompt([{ type: 'confirm', name: 'confirm', message: 'Confirm deletion?' }]);
-    if (confirm) {
-        saveToExcel(currentUser, filtered);
-        console.log(chalk.red('\n✔ Deleted.'));
-    }
-}
-
-async function showSummary(user) {
-    showHeader('report'); // Displays the [1], [2], [0] guide at the top
-
-    const allData = getExcelData(user);
-    if (allData.length === 0) {
-        console.log(chalk.red('\nYour spreadsheet is currently empty.'));
-        return;
-    }
-
-    const { viewType } = await inquirer.prompt([{
-        type: 'list',
-        name: 'viewType',
-        message: 'HOW WOULD YOU LIKE TO VIEW YOUR DATA?',
-        choices: [
-            '1. Show All Expenses',
-            '2. Filter by Category',
-            '0. Back to Main Menu'
-        ]
-    }]);
-
-    // Handle "Back"
-    if (viewType.startsWith('0')) return;
-
-    let displayData = allData;
-    let reportTitle = "FULL EXPENSE REPORT";
-
-    // Handle "Filter by Category"
-    if (viewType.startsWith('2')) {
-        const { catToFilter } = await inquirer.prompt([{
-            type: 'list',
-            name: 'catToFilter',
-            message: 'Select category to display:',
-            choices: ['Food', 'Transport', 'Rent', 'Work', 'Personal']
-        }]);
-        displayData = allData.filter(ex => ex.category === catToFilter);
-        reportTitle = `${catToFilter.toUpperCase()} REPORT`;
-    }
-
-    // --- DISPLAY LOGIC ---
-    console.log(chalk.bold.cyan(`\n--- ${reportTitle} ---`));
-    
-    if (displayData.length === 0) {
-        console.log(chalk.yellow('No entries found for this selection.'));
-    } else {
-        const table = new Table({ 
-            head: [chalk.blue('ID'), chalk.blue('Date'), chalk.blue('Description'), chalk.blue('Amt'), chalk.blue('Place')],
-            colWidths: [8, 12, 20, 10, 15]
+class ExpenseTracker {
+    constructor() {
+        this.currentUser = null;
+        this.rl = readline.createInterface({
+            input: process.stdin,
+            output: process.stdout
         });
+    }
 
-        displayData.forEach(ex => {
-            table.push([ex.id, ex.date, ex.item, `$${ex.amount}`, ex.place]);
-        });
+    // Utilities
+    ask(question) {
+        return new Promise((resolve) => this.rl.question(`\n${question} `, resolve));
+    }
 
-        console.log(table.toString());
+    clear() {
+        console.clear();
+        console.log("========================================");
+        console.log(`   ${this.currentUser?.toUpperCase() || 'USER'}'S PERSONAL TRACKER`);
+        console.log("========================================");
+    }
 
-        const total = displayData.reduce((sum, row) => sum + Number(row.amount), 0);
-        console.log(chalk.bold.yellow(`TOTAL EXPENDITURE: $${total}\n`));
+    async pause() {
+        await this.ask("Press Enter to return to the menu...");
+    }
+
+    // --- CORE LOGIC ---
+
+    async start() {
+        console.clear();
+        console.log("Welcome to your simple expense manager.");
+        const name = await this.ask("What is your name?");
+        
+        if (!name) {
+            console.log("A name is required to keep your records separate.");
+            return this.start();
+        }
+
+        this.currentUser = name.trim().toLowerCase();
+        await this.mainMenu();
+    }
+
+    async mainMenu() {
+        this.clear();
+        console.log("1. Manage Expenses\n2. View Reports\n3. Instructions\n4. Logout\n0. Exit");
+        
+        const choice = await this.ask("Select an option (0-4):");
+
+        switch (choice) {
+            case '1': await this.expenseMenu(); break;
+            case '2': await this.showSummary(); break;
+            case '3': 
+                this.displayInstructions(); 
+                await this.pause(); 
+                await this.mainMenu(); 
+                break;
+            case '4': this.currentUser = null; await this.start(); break;
+            case '0': 
+                console.log("\nTake care! See you next time.");
+                this.rl.close();
+                process.exit();
+            default:
+                console.log("Invalid choice, let's try that again.");
+                await this.mainMenu();
+        }
+    }
+
+    async expenseMenu() {
+        this.clear();
+        console.log("1. Add New\n2. Modify Existing\n3. Remove\n0. Back");
+        
+        const action = await this.ask("What would you like to do?");
+
+        switch (action) {
+            case '1': await this.addExpense(); break;
+            case '2': await this.modifyExpense(); break;
+            case '3': await this.deleteExpense(); break;
+            case '0': return this.mainMenu();
+            default: console.log("Option not recognized.");
+        }
+        await this.expenseMenu();
+    }
+
+    // --- CRUD OPERATIONS ---
+
+    async addExpense() {
+        console.log("\n--- NEW ENTRY ---");
+        const category = await this.ask("Category (Food/Work/Rent/Personal):");
+        const item = await this.ask("Description:");
+        const amount = parseFloat(await this.ask("Amount:"));
+
+        if (isNaN(amount)) {
+            console.log("That doesn't look like a number. Entry cancelled.");
+            return;
+        }
+
+        const data = getExcelData(this.currentUser);
+        
+        // --- NUMERIC ID LOGIC ---
+        // If data exists, get the ID of the last item and add 1. Else, start at 1.
+        const nextId = data.length > 0 ? Number(data[data.length - 1].id) + 1 : 1;
+
+        const entry = {
+            id: nextId, 
+            date: new Date().toLocaleDateString(),
+            category: category || "General",
+            item: item || "No Description",
+            amount: amount
+        };
+
+        data.push(entry);
+        saveToExcel(this.currentUser, data);
+        console.log(`\nSaved! Your ID for this item is: ${entry.id}`);
+        await this.pause();
+    }
+
+    async showSummary() {
+        this.clear();
+        const data = getExcelData(this.currentUser);
+
+        if (data.length === 0) {
+            console.log("Your ledger is currently empty.");
+        } else {
+            console.log("ID\tDATE\t\tDESC\t\tAMT");
+            console.log("----------------------------------------");
+            
+            let total = 0;
+            data.forEach(ex => {
+                console.log(`${ex.id}\t${ex.date}\t${ex.item.padEnd(12)}\t$${ex.amount}`);
+                total += Number(ex.amount);
+            });
+            
+            console.log("----------------------------------------");
+            console.log(`TOTAL SPENT: $${total.toFixed(2)}\n`);
+        }
+        await this.pause();
+        await this.mainMenu();
+    }
+
+    async modifyExpense() {
+        const data = getExcelData(this.currentUser);
+        const inputId = await this.ask("Enter the ID number to edit:");
+        const index = data.findIndex(ex => String(ex.id) === inputId);
+
+        if (index === -1) {
+            console.log("I couldn't find an entry with that ID.");
+            return;
+        }
+
+        const newDesc = await this.ask(`New description (current: ${data[index].item}):`);
+        const newAmt = await this.ask(`New amount (current: ${data[index].amount}):`);
+
+        if (newDesc) data[index].item = newDesc;
+        if (newAmt) data[index].amount = parseFloat(newAmt);
+
+        saveToExcel(this.currentUser, data);
+        console.log("Successfully updated.");
+    }
+
+    async deleteExpense() {
+        const data = getExcelData(this.currentUser);
+        const inputId = await this.ask("Enter the ID to remove:");
+        const filtered = data.filter(ex => String(ex.id) !== inputId);
+
+        if (data.length === filtered.length) {
+            console.log("No match found.");
+            return;
+        }
+
+        const confirm = await this.ask("Are you sure? (y/n):");
+        if (confirm.toLowerCase() === 'y') {
+            saveToExcel(this.currentUser, filtered);
+            console.log("Record deleted.");
+        }
+    }
+
+    displayInstructions() {
+        console.log("\n--- QUICK GUIDE ---");
+        console.log("1. Add expenses by following the prompts.");
+        console.log("2. Each item gets a simple number ID (1, 2, 3...) for easy reference.");
+        console.log("3. Use these numbers when you want to Edit or Delete a specific entry.");
     }
 }
 
-login();
+const app = new ExpenseTracker();
+app.start();
